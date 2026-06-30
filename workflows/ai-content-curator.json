@@ -1,0 +1,225 @@
+{
+  "name": "AI Content Curator",
+  "nodes": [
+    {
+      "id": "webhook-receive",
+      "name": "Receive URL",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        250,
+        400
+      ],
+      "parameters": {
+        "path": "ai-curate",
+        "options": {},
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "responseData": "allEntries"
+      },
+      "webhookId": "ai-curate"
+    },
+    {
+      "id": "fetch-content",
+      "name": "Fetch Content",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        500,
+        400
+      ],
+      "parameters": {
+        "url": "={{ $json.body.url }}",
+        "options": {
+          "timeout": 20000,
+          "followRedirect": true,
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        },
+        "sendQuery": false,
+        "sendBody": false,
+        "sendHeaders": true,
+        "specifyHeaders": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (compatible; n8n-curator/1.0)"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "clean-text",
+      "name": "Clean Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        750,
+        400
+      ],
+      "parameters": {
+        "jsCode": "const inputData = $input.first().json;\n\nif (!inputData) {\n  throw new Error('No data received from Fetch Content');\n}\n\nconst bodyField = inputData.data || inputData.body || inputData.response?.body || '';\n\nif (!bodyField) {\n  throw new Error('No HTML body in response. Fields: ' + Object.keys(inputData).join(', '));\n}\n\nlet html = typeof bodyField === 'string' ? bodyField : JSON.stringify(bodyField);\n\nlet clean = html\n  .replace(/<script[^>]*>[\\s\\S]*?<\\/script>/gi, '')\n  .replace(/<style[^>]*>[\\s\\S]*?<\\/style>/gi, '')\n  .replace(/<nav[^>]*>[\\s\\S]*?<\\/nav>/gi, '')\n  .replace(/<footer[^>]*>[\\s\\S]*?<\\/footer>/gi, '')\n  .replace(/<header[^>]*>[\\s\\S]*?<\\/header>/gi, '')\n  .replace(/<aside[^>]*>[\\s\\S]*?<\\/aside>/gi, '');\n\nconst titleMatch = html.match(/<title[^>]*>([^<]+)<\\/title>/i);\nconst title = titleMatch ? titleMatch[1].trim() : 'Unknown';\n\nclean = clean\n  .replace(/<br\\s*\\/?>/gi, '\\n')\n  .replace(/<\\/(?:p|h[1-6]|li|div|blockquote|tr|th|td)>/gi, '\\n')\n  .replace(/<[^>]+>/g, '')\n  .replace(/&nbsp;/g, ' ')\n  .replace(/&amp;/g, '&')\n  .replace(/&lt;/g, '<')\n  .replace(/&gt;/g, '>')\n  .replace(/&quot;/g, '\"')\n  .replace(/&#\\d+;/g, '')\n  .replace(/\\n{3,}/g, '\\n\\n')\n  .replace(/[ \\t]+/g, ' ')\n  .trim();\n\nconst truncated = clean.length > 10000\n  ? clean.substring(0, 10000) + '\\n\\n[...content truncated at 10000 chars]'\n  : clean;\n\nreturn {\n  url: $(\"Receive URL\").first().json.body.url,\n  title,\n  content: truncated,\n  contentLength: truncated.length\n};"
+      }
+    },
+    {
+      "id": "ai-analyze",
+      "name": "AI Analyze",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        400
+      ],
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst content = item.content || '';\nconst lower = content.toLowerCase();\n\n// --- Category Detection ---\nconst tutorialSignals = ['step', 'guide', 'how to', 'tutorial', 'walkthrough', 'beginner', 'getting started', 'setup', 'install', 'configure'];\nconst newsSignals = ['breaking', 'announced', 'launch', 'release', 'today', 'reported', 'according to', 'source says', 'update'];\nconst opinionSignals = ['i think', 'in my opinion', 'i believe', 'argue', 'perspective', 'viewpoint', 'why i', 'the case for', 'the case against'];\nconst researchSignals = ['study', 'research', 'analysis', 'findings', 'methodology', 'experiment', 'results show', 'data indicates', 'survey', 'statistically significant'];\n\nconst categoryScores = {\n  tutorial: tutorialSignals.filter(s => lower.includes(s)).length,\n  news: newsSignals.filter(s => lower.includes(s)).length,\n  opinion: opinionSignals.filter(s => lower.includes(s)).length,\n  research: researchSignals.filter(s => lower.includes(s)).length\n};\n\nconst category = Object.entries(categoryScores).sort((a, b) => b[1] - a[1])[0][0];\n\n// --- Entity Extraction ---\nconst techPattern = /(Python|JavaScript|TypeScript|React|Angular|Vue|Node\\.?js|Deno|Rust|Go|Kubernetes|Docker|AWS|GCP|Azure|TensorFlow|PyTorch|LangChain|OpenAI|GPT|Claude|LLM|API|REST|GraphQL|SQL|NoSQL|Redis|PostgreSQL|MongoDB|Linux|Git|CI\\/CD|MLOps)/gi;\nconst orgPattern = /(Google|Microsoft|Amazon|Meta|Apple|OpenAI|Anthropic|Hugging[ -]?Face|GitHub|Oracle|IBM|Intel|NVIDIA|Tesla|Netflix|Uber|Airbnb)/gi;\n\nconst technologies = [...new Set((content.match(techPattern) || []).map(t => t.trim()))];\nconst organizations = [...new Set((content.match(orgPattern) || []).map(o => o.trim()))];\n\n// --- Summary (top 3 key sentences) ---\nconst sentences = content.match(/[^.!?\\n]+[.!?]/g) || [content];\nconst commonWords = new Set(['the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'could', 'should', 'may', 'might', 'shall', 'can', 'to', 'of', 'in', 'for', 'on', 'with', 'at', 'by', 'from', 'as', 'into', 'through', 'during', 'before', 'after', 'and', 'but', 'or', 'nor', 'not', 'so', 'yet', 'this', 'that', 'these', 'those', 'i', 'you', 'he', 'she', 'it', 'we', 'they']);\n\nconst scored = sentences\n  .filter(s => s.trim().length > 40 && s.trim().length < 300)\n  .map(s => {\n    const words = s.toLowerCase().split(/\\s+/).filter(w => !commonWords.has(w));\n    const uniqueRatio = new Set(words).size / (words.length || 1);\n    return { text: s.trim(), score: uniqueRatio * words.length };\n  })\n  .sort((a, b) => b.score - a.score)\n  .slice(0, 3);\n\nconst summary = scored.map(s => s.text).join(' ');\n\n// --- Sentiment ---\nconst posWords = ['great', 'excellent', 'amazing', 'innovative', 'breakthrough', 'success', 'improved', 'growth', 'opportunity', 'leading', 'powerful', 'efficient', 'effective', 'valuable', 'important', 'best', 'advanced'];\nconst negWords = ['bad', 'poor', 'failure', 'problem', 'issue', 'risk', 'concern', 'difficult', 'challenging', 'limitation', 'worst', 'terrible', 'weakness', 'threat', 'crisis', 'decline', 'loss'];\n\nconst positiveCount = posWords.filter(w => lower.includes(w)).length;\nconst negativeCount = negWords.filter(w => lower.includes(w)).length;\nconst sentiment = positiveCount > negativeCount ? 'positive' : negativeCount > positiveCount ? 'negative' : 'neutral';\n\n// --- Readability ---\nconst words = content.split(/\\s+/).filter(w => w.length > 0);\nconst totalWords = words.length;\nconst totalSentences = sentences.length;\nconst avgSentenceLength = totalSentences > 0 ? totalWords / totalSentences : 0;\nconst readabilityScore = Math.round(Math.max(1, Math.min(100, 100 - (avgSentenceLength * 1.2 + 5))));\n\n// --- Topic Tags ---\nconst tagPatterns = {\n  'artificial-intelligence': ['ai', 'artificial intelligence', 'machine learning', 'deep learning', 'neural'],\n  'software-development': ['programming', 'software', 'code', 'developer', 'engineering', 'deploy', 'backend', 'frontend'],\n  'cloud-infrastructure': ['cloud', 'kubernetes', 'docker', 'aws', 'azure', 'gcp', 'infrastructure', 'serverless'],\n  'data-science': ['data', 'analytics', 'statistics', 'visualization', 'dataset', 'pipeline'],\n  'security': ['security', 'privacy', 'encryption', 'authentication', 'vulnerability', 'cyber'],\n  'product': ['product', 'roadmap', 'stakeholder', 'backlog', 'sprint', 'agile', 'pm'],\n  'design': ['design', 'ux', 'ui', 'user experience', 'interface', 'accessibility', 'figma'],\n  'devops': ['devops', 'ci/cd', 'pipeline', 'automation', 'monitoring', 'observability', 'sre']\n};\n\nconst tags = Object.entries(tagPatterns)\n  .filter(([_, keywords]) => keywords.some(k => lower.includes(k)))\n  .map(([tag]) => tag);\n\nreturn {\n  url: item.url,\n  title: item.title,\n  content: content.substring(0, 1000),\n  contentLength: content.length,\n  category,\n  summary,\n  sentiment,\n  readabilityScore,\n  tags,\n  technologies,\n  organizations,\n  wordCount: totalWords,\n  sentenceCount: totalSentences\n};"
+      }
+    },
+    {
+      "id": "route-category",
+      "name": "Route by Type",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1250,
+        400
+      ],
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst category = item.category || 'research';\n\nlet formatted;\n\nswitch (category) {\n  case 'tutorial': {\n    const lower = (item.content || '').toLowerCase();\n    const diffKeywords = {\n      beginner: ['beginner', 'novice', 'getting started', 'first', 'simple', 'basic', 'introduction'],\n      intermediate: ['intermediate', 'advanced', 'complex', 'scalable', 'optimization', 'performance'],\n      expert: ['expert', 'production', 'enterprise', 'architecture', 'distributed', 'high-performance']\n    };\n    const difficulty = Object.entries(diffKeywords)\n      .map(([level, words]) => ({ level, score: words.filter(w => lower.includes(w)).length }))\n      .sort((a, b) => b.score - a.score)[0]?.level || 'intermediate';\n    formatted = {\n      contentType: 'Tutorial',\n      difficulty,\n      toolsRequired: (item.technologies || []).slice(0, 8),\n      estimatedSteps: Math.max(3, Math.round((item.wordCount || 500) / 150)),\n      categorySummary: 'A ' + difficulty + '-level tutorial covering ' + ((item.technologies || []).slice(0, 3).join(', ') || 'various topics') + '.'\n    };\n    break;\n  }\n  case 'news': {\n    formatted = {\n      contentType: 'News Article',\n      keyStakeholders: (item.organizations || []).slice(0, 5),\n      impact: item.sentiment === 'positive' ? 'Favorable development'\n        : item.sentiment === 'negative' ? 'Concerning development'\n        : 'Neutral announcement',\n      categorySummary: 'News covering ' + ((item.organizations || []).slice(0, 3).join(', ') || 'industry updates') + '.'\n    };\n    break;\n  }\n  case 'opinion': {\n    const stanceWords = {\n      supportive: ['support', 'agree', 'endorse', 'advocate', 'champion', 'embrace', 'recommend'],\n      critical: ['criticize', 'flawed', 'problematic', 'concern', 'disagree', 'skeptical', 'against'],\n      neutral: ['consider', 'perspective', 'explore', 'examine', 'weigh', 'balance', 'analyze']\n    };\n    const stance = Object.entries(stanceWords)\n      .map(([s, words]) => ({ s, score: words.filter(w => (item.content || '').toLowerCase().includes(w)).length }))\n      .sort((a, b) => b.score - a.score)[0]?.s || 'neutral';\n    formatted = {\n      contentType: 'Opinion Piece',\n      stance,\n      argumentIntensity: item.readabilityScore < 40 ? 'Complex argumentation' : 'Accessible read',\n      categorySummary: 'An opinion piece with a ' + stance + ' stance on ' + ((item.tags || []).slice(0, 2).join(' and ') || 'technology topics') + '.'\n    };\n    break;\n  }\n  case 'research':\n  default: {\n    const methodWords = {\n      quantitative: ['survey', 'experiment', 'metrics', 'quantitative', 'statistical', 'dataset', 'measurement', 'baseline'],\n      qualitative: ['interview', 'case study', 'observation', 'qualitative', 'thematic', 'narrative'],\n      literature: ['literature review', 'meta-analysis', 'systematic review', 'survey of', 'background'],\n      mixed: ['mixed method', 'triangulation', 'both quantitative and qualitative', 'comprehensive']\n    };\n    const methodology = Object.entries(methodWords)\n      .map(([m, words]) => ({ m, score: words.filter(w => (item.content || '').toLowerCase().includes(w)).length }))\n      .sort((a, b) => b.score - a.score)[0]?.m || 'not specified';\n    formatted = {\n      contentType: 'Research Article',\n      methodology,\n      keyFields: (item.tags || []).slice(0, 5),\n      readability: item.readabilityScore > 60 ? 'Accessible' : item.readabilityScore > 40 ? 'Moderate' : 'Technical',\n      categorySummary: 'A ' + methodology + ' research piece in ' + ((item.tags || []).slice(0, 2).join(' and ') || 'computer science') + '.'\n    };\n  }\n}\n\nreturn {\n  url: item.url,\n  title: item.title,\n  category,\n  ...formatted,\n  summary: item.summary,\n  sentiment: item.sentiment,\n  readabilityScore: item.readabilityScore,\n  tags: item.tags,\n  technologies: item.technologies,\n  organizations: item.organizations,\n  wordCount: item.wordCount,\n  contentLength: item.contentLength\n};"
+      }
+    },
+    {
+      "id": "error-handler",
+      "name": "On Error",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        500,
+        100
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "format-error",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        750,
+        100
+      ],
+      "parameters": {
+        "jsCode": "const error = $json;\nconst errorMessage = error.message || error.error || 'Unknown error';\nconst statusCode = error.statusCode || error.response?.statusCode || null;\nconst responseBody = error.response?.body || error.body || null;\n\nlet friendlyMessage = '';\n\nif (statusCode === 403 || statusCode === 401) {\n  friendlyMessage = 'Access denied (' + statusCode + ') \u00e2\u20ac\u201d the site blocks automated requests.';\n} else if (statusCode === 404) {\n  friendlyMessage = 'Page not found (404) \u00e2\u20ac\u201d the URL may be invalid or removed.';\n} else if (statusCode === 429) {\n  friendlyMessage = 'Rate limited (429) \u00e2\u20ac\u201d too many requests. Try again later.';\n} else if (error.code === 'ETIMEDOUT' || error.code === 'ECONNABORTED') {\n  friendlyMessage = 'Request timed out \u00e2\u20ac\u201d the site may be slow or blocking connections.';\n} else if (statusCode && statusCode >= 500) {\n  friendlyMessage = 'Server error (' + statusCode + ') \u00e2\u20ac\u201d the site may be temporarily down.';\n} else {\n  friendlyMessage = 'Could not fetch URL. Error: ' + (errorMessage || 'Unknown');\n}\n\nreturn {\n  success: false,\n  url: $(\"Receive URL\").first().json.body.url || '(not provided)',\n  error: friendlyMessage,\n  technical: statusCode ? 'HTTP ' + statusCode : errorMessage\n};"
+      }
+    },
+    {
+      "id": "respond-error",
+      "name": "Return Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        100
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBodyType": "firstEntryJson",
+        "options": {
+          "responseData": "={{ $json }}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Receive URL": {
+      "main": [
+        [
+          {
+            "node": "Fetch Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Content": {
+      "main": [
+        [
+          {
+            "node": "Clean Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ],
+      "error": [
+        [
+          {
+            "node": "On Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean Text": {
+      "main": [
+        [
+          {
+            "node": "AI Analyze",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Analyze": {
+      "main": [
+        [
+          {
+            "node": "Route by Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "On Error": {
+      "main": [
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Return Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC"
+  },
+  "tags": [
+    {
+      "name": "ai",
+      "id": "ai-curator-tag"
+    }
+  ],
+  "pinData": {}
+}

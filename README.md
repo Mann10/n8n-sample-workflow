@@ -37,7 +37,40 @@ If anything fails, the error handler catches it and returns a readable message i
 
 Swap the Score node for an OpenAI call to get proper AI-powered matching instead of just keyword counting. Or add a Slack node that only fires if the score is above 4.
 
+---
+
+## AI Content Curator
+
+A second workflow (`workflows/ai-content-curator.json`) for medium-difficulty AI-powered content analysis.
+
+### What it does
+
+Accepts a URL via webhook, fetches the page, cleans the HTML, then runs it through a multi-stage analysis pipeline that classifies content into one of four categories — **Tutorial**, **News**, **Opinion**, or **Research** — and extracts entities, sentiment, readability scores, topic tags, and a summary.
+
+### How it works
+
+1. **Receive URL** — webhook at `/webhook/ai-curate` expecting `{"url": "..."}`
+2. **Fetch Content** — HTTP request with 20s timeout and full response capture
+3. **Clean Text** — strips scripts, nav, header, footer, aside; extracts title; caps at 10k chars
+4. **AI Analyze** — keyword-signal-based classification; entity extraction (technologies, organizations); summary via sentence scoring; sentiment detection; readability estimation; topic tagging
+5. **Route by Type** — Code node that classifies content (tutorial/news/opinion/research) and adds category-specific formatting metadata in a single pass. Returns the enriched JSON directly as the webhook response.
+
+The workflow runs entirely with built-in nodes — no API keys required, no external services.
+
+### Test it
+
+```bash
+curl -X POST http://localhost:5678/webhook/ai-curate \
+  -H "Content-Type: application/json" \
+  -d '{"url": "https://example.com/some-article"}'
+```
+
+### Extending
+
+Swap the `AI Analyze` Code node for an OpenAI or Anthropic LLM node to get genuine AI classification and summarization. Each category formatter can also be extended to post to Slack, save to a database, or trigger downstream workflows.
+
 ## Files
 
 `docker-compose.yml` — single service, SQLite-backed n8n
-`workflows/job-posting-evaluator.json` — the workflow itself
+`workflows/job-posting-evaluator.json` — job evaluator workflow
+`workflows/ai-content-curator.json` — AI content curator workflow
