@@ -1,0 +1,10 @@
+# n8n data (regenerated on start)
+n8n_data/
+data/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Node
+node_modules/
